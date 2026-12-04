@@ -10,18 +10,23 @@
     .cell { width: 90px; height: 90px; font-size: 48px; cursor: pointer; }
     #status { font-size: 20px; margin: 16px; min-height: 24px; }
     #error { color: #c00; min-height: 20px; }
+    #lobby { visibility: hidden; }
   </style>
 </head>
 <body>
   <h1>Você é {{ symbol }}</h1>
+  <p>X: {{ names.X }} &middot; O: {{ names.O }}</p>
   <div id="status"></div>
   <div id="board"></div>
   <p id="error"></p>
-  <button onclick="reset()">Nova partida</button>
+  <p id="lobby"><a href="/">Voltar ao lobby</a></p>
 
   <script>
-    const CODE = {{ code | tojson }};
+    // Os caminhos são relativos ("state", "move"): no cluster a partida vive em /match/<uuid>/.
+    // O lobby é a raiz do site ("/").
+    const NAMES = {{ names | tojson }};
     const SYMBOL = {0: "", 1: "X", 2: "O"};
+    let failures = 0;
 
     // Desenha o tabuleiro a partir do JSON que o servidor devolve
     function render(game) {
@@ -31,35 +36,60 @@
         const btn = document.createElement("button");
         btn.className = "cell";
         btn.textContent = SYMBOL[cell];
+        btn.disabled = game.result !== null;
         btn.onclick = () => move(r, c);
         board.appendChild(btn);
       }));
 
       let text;
-      if (game.winner === -1) text = "Empate!";
-      else if (game.winner) text = SYMBOL[game.winner] + " venceu!";
-      else text = "Vez de " + SYMBOL[game.turn];
+      if (game.result === "draw") text = "Empate!";
+      else if (game.result === "timeout") text = "Ninguém jogou: partida encerrada.";
+      else if (game.result) {
+        const loser = game.result === "X" ? "O" : "X";
+        text = NAMES[game.result] + " (" + game.result + ") venceu" +
+               (game.by_timeout ? ": " + NAMES[loser] + " não jogou a tempo." : "!");
+      } else {
+        const turn = SYMBOL[game.turn];
+        text = (turn === game.you ? "Sua vez" : "Vez de " + NAMES[turn]) +
+               " (" + turn + "): " + game.seconds_left + " s";
+      }
       document.getElementById("status").textContent = text;
+      document.getElementById("lobby").style.visibility = game.result ? "visible" : "hidden";
     }
 
-    async function post(path, body) {
-      const res = await fetch(path, {
+    // O token do lobby dura poucos minutos: quando vence, o Envoy responde 401 aqui. Uma chamada ao
+    // lobby renova a sessão (com o refresh token) e a requisição é feita de novo.
+    async function call(path, options) {
+      let res = await fetch(path, options);
+      if (res.status === 401) {
+        const me = await fetch("/api/me");
+        if (me.ok) res = await fetch(path, options);
+      }
+      return res;
+    }
+
+    async function move(row, col) {
+      const res = await call("move", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(body),
+        body: JSON.stringify({row, col}),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({error: "erro " + res.status}));
       document.getElementById("error").textContent = data.error || "";
       if (!data.error) render(data);
     }
 
-    const move = (row, col) => post("/move", {code: CODE, row, col});
-    const reset = () => post("/reset", {code: CODE});
-
-    // Busca o estado a cada 1s para ver a jogada do outro jogador
+    // Busca o estado a cada 1s para ver a jogada do outro jogador. Se o jogo some (a partida acabou e o
+    // pod saiu, ou a sessão não renova), volta ao lobby.
     async function refresh() {
-      const res = await fetch("/state");
-      render(await res.json());
+      try {
+        const res = await call("state");
+        if (!res.ok) throw new Error(res.status);
+        render(await res.json());
+        failures = 0;
+      } catch (e) {
+        if (++failures >= 3) window.location.href = "/";
+      }
     }
     refresh();
     setInterval(refresh, 1000);

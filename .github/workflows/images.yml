@@ -14,6 +14,11 @@ on:
     paths:
       - "game/**"
       - ".github/workflows/images.yml"
+  # Pull requests run the same tests and build, and publish nothing.
+  pull_request:
+    paths:
+      - "game/**"
+      - ".github/workflows/images.yml"
   workflow_dispatch:
     inputs:
       component:
@@ -61,8 +66,20 @@ jobs:
         component: ${{ fromJSON(needs.changes.outputs.components) }}
     steps:
       - uses: actions/checkout@v7.0.1
+      # The component's unit tests (test_*.py, standard library unittest), if it has any: a failing test
+      # publishes nothing.
+      - if: hashFiles(format('{0}/test_*.py', matrix.component)) != ''
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.14"
+      - if: hashFiles(format('{0}/test_*.py', matrix.component)) != ''
+        working-directory: ${{ matrix.component }}
+        run: |
+          pip install -r requirements.txt
+          python -m unittest -v
       - uses: docker/setup-buildx-action@v4.4.1
-      - uses: docker/login-action@v4.6.0
+      - if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -80,6 +97,6 @@ jobs:
       - uses: docker/build-push-action@v7.4.0
         with:
           context: ${{ matrix.component }}
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

@@ -14,14 +14,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py .
 COPY templates/ templates/
 
-# Não roda como root
+# Não roda como root (no cluster, o pod diz o mesmo uid: Pod Security restricted)
 RUN useradd --create-home --uid 1000 app
-USER app
+USER 1000
 
-EXPOSE 5000
+EXPOSE 8080
 
-# --host 0.0.0.0 é obrigatório no container: com 127.0.0.1 só o próprio
-# container conseguiria acessar. Os códigos vêm do `docker run` (CMD abaixo
-# é só o padrão).
-ENTRYPOINT ["python", "app.py", "--host", "0.0.0.0", "--port", "5000"]
-CMD ["--x-code", "gato", "--o-code", "rato"]
+# Tudo vem das variáveis de ambiente (PLAYER_X, PLAYER_O, ...: veja o app.py). Uma partida e sai.
+ENTRYPOINT ["python", "app.py"]
