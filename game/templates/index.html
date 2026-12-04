@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jogo da velha</title>
+  <style>
+    body { font-family: sans-serif; text-align: center; margin-top: 40px; }
+    #board { display: inline-grid; grid-template-columns: repeat(3, 90px); gap: 6px; }
+    .cell { width: 90px; height: 90px; font-size: 48px; cursor: pointer; }
+    #status { font-size: 20px; margin: 16px; min-height: 24px; }
+    #error { color: #c00; min-height: 20px; }
+  </style>
+</head>
+<body>
+  <h1>Você é {{ symbol }}</h1>
+  <div id="status"></div>
+  <div id="board"></div>
+  <p id="error"></p>
+  <button onclick="reset()">Nova partida</button>
+
+  <script>
+    const CODE = {{ code | tojson }};
+    const SYMBOL = {0: "", 1: "X", 2: "O"};
+
+    // Desenha o tabuleiro a partir do JSON que o servidor devolve
+    function render(game) {
+      const board = document.getElementById("board");
+      board.innerHTML = "";
+      game.board.forEach((row, r) => row.forEach((cell, c) => {
+        const btn = document.createElement("button");
+        btn.className = "cell";
+        btn.textContent = SYMBOL[cell];
+        btn.onclick = () => move(r, c);
+        board.appendChild(btn);
+      }));
+
+      let text;
+      if (game.winner === -1) text = "Empate!";
+      else if (game.winner) text = SYMBOL[game.winner] + " venceu!";
+      else text = "Vez de " + SYMBOL[game.turn];
+      document.getElementById("status").textContent = text;
+    }
+
+    async function post(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      document.getElementById("error").textContent = data.error || "";
+      if (!data.error) render(data);
+    }
+
+    const move = (row, col) => post("/move", {code: CODE, row, col});
+    const reset = () => post("/reset", {code: CODE});
+
+    // Busca o estado a cada 1s para ver a jogada do outro jogador
+    async function refresh() {
+      const res = await fetch("/state");
+      render(await res.json());
+    }
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>
