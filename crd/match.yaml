@@ -1,0 +1,146 @@
+---
+# A Match: one match between two players. The matchmaker creates it; the controller (../controller/) turns
+# it into a running match (a Job with the game's pod, a Service, an HTTPRoute /match/<name>/ and a
+# SecurityPolicy that lets only the two players in), writes how it is going in its status, and deletes it
+# once it is over.
+#
+# What spec holds ends up in env vars, in a SecurityPolicy and on the page, so the schema keeps it tight:
+# patterns, lengths, ranges. The name is a UUID: it is the match's URL and its children's names
+# (match-<uuid>). Nothing in a Match changes after it is created.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: matches.tictactoe.emersonzulian.dev
+spec:
+  group: tictactoe.emersonzulian.dev
+  scope: Namespaced
+  names:
+    kind: Match
+    listKind: MatchList
+    plural: matches
+    singular: match
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {} # an empty object turns the subresource on (no other way to write it)
+      additionalPrinterColumns:
+        - name: X
+          type: string
+          jsonPath: .spec.playerX.name
+        - name: O
+          type: string
+          jsonPath: .spec.playerO.name
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Result
+          type: string
+          jsonPath: .status.result
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+        - name: URL
+          type: string
+          jsonPath: .status.url
+          priority: 1 # only with -o wide
+      schema:
+        openAPIV3Schema:
+          type: object
+          required:
+            - spec
+          x-kubernetes-validations:
+            - rule: self.metadata.name.matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+              message: the name is a lowercase UUID (the match's URL and its children's names)
+          properties:
+            spec:
+              type: object
+              required:
+                - playerX
+                - playerO
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: a Match doesn't change after it is created
+                - rule: self.playerX.id != self.playerO.id
+                  message: playerX and playerO are two different players
+              properties:
+                playerX:
+                  description: Plays X, and moves first.
+                  type: object
+                  required:
+                    - id
+                    - name
+                  properties:
+                    id:
+                      description: The player's sub, from Authentik's token. Envoy and the game compare it with the caller's.
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      pattern: ^[A-Za-z0-9_.@+-]+$
+                    name:
+                      description: What the board shows.
+                      type: string
+                      minLength: 1
+                      maxLength: 64
+                      pattern: ^[\p{L}\p{N}_.@+-]+$
+                playerO:
+                  description: Plays O.
+                  type: object
+                  required:
+                    - id
+                    - name
+                  properties:
+                    id:
+                      description: The player's sub, from Authentik's token. Envoy and the game compare it with the caller's.
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      pattern: ^[A-Za-z0-9_.@+-]+$
+                    name:
+                      description: What the board shows.
+                      type: string
+                      minLength: 1
+                      maxLength: 64
+                      pattern: ^[\p{L}\p{N}_.@+-]+$
+                moveTimeoutSeconds:
+                  description: Seconds per move; the player on turn who doesn't move in time loses.
+                  type: integer
+                  minimum: 5
+                  maximum: 120
+                  default: 30
+                maxDurationSeconds:
+                  description: The longest the match may run; past it the game's Job is stopped and the Match fails.
+                  type: integer
+                  minimum: 60
+                  maximum: 3600
+                  default: 600
+            status:
+              type: object
+              properties:
+                phase:
+                  description: Pending (starting), Ready (open at url), Finished (result says how) or Failed (message says why).
+                  type: string
+                  enum:
+                    - Pending
+                    - Ready
+                    - Finished
+                    - Failed
+                url:
+                  description: Where the match is played, on the game's host. Always ends in / (the board's requests are relative).
+                  type: string
+                result:
+                  description: X or O (who won), draw, or timeout (nobody moved).
+                  type: string
+                  enum:
+                    - X
+                    - O
+                    - draw
+                    - timeout
+                message:
+                  description: Why the match failed.
+                  type: string
+                finishedAt:
+                  description: When it became Finished or Failed. The Match is deleted 30 s later.
+                  type: string
+                  format: date-time

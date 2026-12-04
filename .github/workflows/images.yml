@@ -3,7 +3,7 @@
 # Renovate can propose it as an update to the manifests that run it) and sha-<commit> (which source it
 # came from). Images published from this public repository are public too: the cluster pulls them without
 # credentials.
-# A new component (controller/, matchmaker/) is one more line in each list below: paths, the filters and
+# A new component (matchmaker/) is one more line in each list below: paths, the filters and
 # "all".
 name: images
 
@@ -13,11 +13,13 @@ on:
       - main
     paths:
       - "game/**"
+      - "controller/**"
       - ".github/workflows/images.yml"
   # Pull requests run the same tests and build, and publish nothing.
   pull_request:
     paths:
       - "game/**"
+      - "controller/**"
       - ".github/workflows/images.yml"
   workflow_dispatch:
     inputs:
@@ -41,6 +43,8 @@ jobs:
           filters: |
             game:
               - "game/**"
+            controller:
+              - "controller/**"
             workflow:
               - ".github/workflows/images.yml"
       - id: pick
@@ -48,7 +52,7 @@ jobs:
           CHANGED: ${{ steps.filter.outputs.changes }}
           REQUESTED: ${{ inputs.component }}
         run: |
-          all='["game"]'
+          all='["game","controller"]'
           if [ -n "$REQUESTED" ]; then echo "components=[\"$REQUESTED\"]" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || echo "$CHANGED" | grep -q workflow; then echo "components=$all" >> "$GITHUB_OUTPUT"
           else echo "components=$(echo "$CHANGED" | jq -c '[.[] | select(. != "workflow")]')" >> "$GITHUB_OUTPUT"; fi
@@ -67,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       # The component's unit tests (test_*.py, standard library unittest), if it has any: a failing test
-      # publishes nothing.
+      # publishes nothing. requirements.txt is optional (the controller has none).
       - if: hashFiles(format('{0}/test_*.py', matrix.component)) != ''
         uses: actions/setup-python@v7.1.0
         with:
@@ -75,7 +79,7 @@ jobs:
       - if: hashFiles(format('{0}/test_*.py', matrix.component)) != ''
         working-directory: ${{ matrix.component }}
         run: |
-          pip install -r requirements.txt
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           python -m unittest -v
       - uses: docker/setup-buildx-action@v4.4.1
       - if: github.event_name != 'pull_request'
