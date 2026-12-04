@@ -1,15 +1,28 @@
-"""Jogo da velha para 2 jogadores, cada um no seu browser.
+"""Jogo da velha: uma partida entre dois jogadores, e o processo termina.
 
-Baseado no exemplo do GeeksforGeeks (row_win / col_win / diag_win / evaluate),
-mas em vez de jogadas aleatórias, cada jogador manda a sua por POST.
+Cada partida é um pod (homelab-devops, kubernetes/docs/tictactoe-plan.md). Quem chega aqui já passou
+pelo login do lobby: o Envoy põe no header x-player-id o `sub` de quem chama (sobrescrevendo o que o
+browser mandou) e só deixa passar os dois jogadores da partida. O jogo confere de novo: compara esse
+header com PLAYER_X / PLAYER_O e recusa qualquer outro valor.
 
-Uso:
-    python app.py --x-code gato --o-code rato
+A partida acaba quando alguém ganha, dá empate ou o jogador da vez estoura o tempo (MOVE_TIMEOUT
+segundos por jogada; o relógio da primeira começa quando o processo sobe). O resultado fica na tela por
+RESULT_SECONDS, vai para a termination message do pod (X, O, draw ou timeout: ninguém jogou) e o
+processo sai com 0.
+
+Variáveis de ambiente:
+    PLAYER_X, PLAYER_O            `sub` de cada jogador (obrigatórias e diferentes)
+    PLAYER_X_NAME, PLAYER_O_NAME  nomes no tabuleiro (padrão X e O)
+    MOVE_TIMEOUT                  segundos por jogada (padrão 30)
+    RESULT_SECONDS                segundos com o resultado na tela antes de sair (padrão 30)
+    TERMINATION_LOG               onde escrever o resultado (padrão /dev/termination-log)
+    PORT                          porta HTTP (padrão 8080)
 """
 
-import argparse
-import secrets
+import os
+import sys
 import threading
+import time
 
 from flask import Flask, jsonify, render_template, request
 
@@ -17,7 +30,7 @@ app = Flask(__name__)
 app.json.ensure_ascii = False  # mostra "não" em vez de "não" no JSON
 
 # ---------------------------------------------------------------------------
-# Lógica do jogo (mesma ideia do exemplo: 0 = vazio, 1 = X, 2 = O)
+# Lógica do jogo (mesma ideia do exemplo do GeeksforGeeks: 0 = vazio, 1 = X, 2 = O)
 # ---------------------------------------------------------------------------
 
 
@@ -49,19 +62,87 @@ def evaluate(board):
     return 0
 
 
-# ---------------------------------------------------------------------------
-# Estado do servidor (um único jogo, em memória)
-# ---------------------------------------------------------------------------
-
-game = {
-    "board": create_board(),
-    "turn": 1,    # quem joga agora: 1 = X, 2 = O
-    "winner": 0,  # 0 = em andamento, 1/2 = vencedor, -1 = empate
-}
-lock = threading.Lock()  # o servidor do Flask atende cada request numa thread
-codes = {}               # código -> jogador, preenchido no main()
-
 SYMBOL = {1: "X", 2: "O"}
+
+
+def other(player):
+    return 2 if player == 1 else 1
+
+
+# ---------------------------------------------------------------------------
+# A partida (uma só, em memória) e quem joga
+# ---------------------------------------------------------------------------
+
+lock = threading.Lock()  # o waitress atende cada request numa thread; o relógio é outra
+config = {}              # preenchido por setup()
+game = {}
+
+
+def setup(player_x, player_o, name_x="X", name_o="O", move_timeout=30, result_seconds=30,
+          termination_log="/dev/termination-log", now=None):
+    """Começa a partida. O main() chama com as variáveis de ambiente; os testes, com as deles."""
+    if not player_x or not player_o or player_x == player_o:
+        raise ValueError("PLAYER_X e PLAYER_O são obrigatórios e diferentes")
+    now = time.monotonic() if now is None else now
+    config.update(
+        players={player_x: 1, player_o: 2},
+        names={"X": name_x, "O": name_o},
+        move_timeout=move_timeout,
+        result_seconds=result_seconds,
+        termination_log=termination_log,
+    )
+    game.clear()
+    game.update(
+        board=create_board(),
+        turn=1,                         # quem joga agora: 1 = X, 2 = O
+        moves=0,
+        result=None,                    # "X", "O", "draw" ou "timeout" quando acaba
+        by_timeout=False,               # acabou porque o jogador da vez estourou o tempo
+        deadline=now + move_timeout,    # até quando o jogador da vez pode jogar
+        finished_at=None,
+    )
+
+
+def player_of(req):
+    """1 (X), 2 (O) ou None, pelo header que o Envoy preenche com o `sub` do token."""
+    return config["players"].get(req.headers.get("x-player-id", ""))
+
+
+def finish(result, by_timeout=False, now=None):
+    """Encerra a partida e grava o resultado onde o Kubernetes lê a termination message."""
+    game["result"] = result
+    game["by_timeout"] = by_timeout
+    game["finished_at"] = time.monotonic() if now is None else now
+    print(f"resultado: {result}" + (" (tempo)" if by_timeout else ""), flush=True)
+    try:
+        with open(config["termination_log"], "w") as f:
+            f.write(result)
+    except OSError as e:  # fora do Kubernetes o arquivo pode não existir: só avisa
+        print(f"não consegui escrever {config['termination_log']}: {e}", flush=True)
+
+
+def check_clock(now=None):
+    """Quem está na vez e passou do prazo perde; se ninguém jogou ainda, é timeout. Chame com o lock."""
+    now = time.monotonic() if now is None else now
+    if game["result"] is None and now >= game["deadline"]:
+        if game["moves"] == 0:
+            finish("timeout", by_timeout=True, now=now)
+        else:
+            finish(SYMBOL[other(game["turn"])], by_timeout=True, now=now)
+
+
+def public_state(player, now=None):
+    now = time.monotonic() if now is None else now
+    return {
+        "board": game["board"],
+        "turn": game["turn"],
+        "moves": game["moves"],
+        "result": game["result"],
+        "by_timeout": game["by_timeout"],
+        "you": SYMBOL[player],
+        "names": config["names"],
+        "seconds_left": max(0, round(game["deadline"] - now)) if game["result"] is None else 0,
+    }
 
 
 def error(message, status):
@@ -69,86 +150,110 @@ def error(message, status):
 
 
 # ---------------------------------------------------------------------------
-# Rotas
+# Rotas (relativas: no cluster o jogo vive em /match/<uuid>/ e o Envoy corta o prefixo)
 # ---------------------------------------------------------------------------
+
+
+@app.get("/healthz")
+def healthz():
+    return "ok"
 
 
 @app.get("/")
 def index():
-    code = request.args.get("code", "")
-    player = codes.get(code)
+    player = player_of(request)
     if player is None:
-        return "Código inválido. Use /?code=SEU_CODIGO", 403
-    return render_template("index.html", code=code, symbol=SYMBOL[player])
+        return "Você não é jogador desta partida.", 403
+    return render_template("index.html", symbol=SYMBOL[player], names=config["names"])
 
 
 @app.get("/state")
 def state():
+    player = player_of(request)
+    if player is None:
+        return error("você não é jogador desta partida", 403)
     with lock:
-        return jsonify(game)
+        check_clock()
+        return jsonify(public_state(player))
 
 
 @app.post("/move")
 def move():
-    data = request.get_json(silent=True) or {}
-    player = codes.get(data.get("code"))
+    player = player_of(request)
     if player is None:
-        return error("código inválido", 403)
+        return error("você não é jogador desta partida", 403)
 
+    data = request.get_json(silent=True) or {}
     row, col = data.get("row"), data.get("col")
     if type(row) is not int or type(col) is not int or not (0 <= row <= 2 and 0 <= col <= 2):
         return error("row e col precisam ser 0, 1 ou 2", 400)
 
     with lock:
-        if game["winner"] != 0:
-            return error("o jogo acabou, faça POST em /reset", 400)
+        check_clock()
+        if game["result"] is not None:
+            return error("a partida acabou", 400)
         if game["turn"] != player:
             return error(f"não é sua vez, é a vez de {SYMBOL[game['turn']]}", 403)
         if game["board"][row][col] != 0:
             return error("essa casa já está ocupada", 400)
 
         game["board"][row][col] = player
-        game["winner"] = evaluate(game["board"])
-        game["turn"] = 2 if player == 1 else 1
-        return jsonify(game)
-
-
-@app.post("/reset")
-def reset():
-    data = request.get_json(silent=True) or {}
-    if data.get("code") not in codes:
-        return error("código inválido", 403)
-    with lock:
-        game["board"] = create_board()
-        game["turn"] = 1
-        game["winner"] = 0
-        return jsonify(game)
+        game["moves"] += 1
+        winner = evaluate(game["board"])
+        if winner == -1:
+            finish("draw")
+        elif winner:
+            finish(SYMBOL[winner])
+        else:
+            game["turn"] = other(player)
+            game["deadline"] = time.monotonic() + config["move_timeout"]
+        return jsonify(public_state(player))
 
 
 # ---------------------------------------------------------------------------
-# Inicialização
+# Relógio e inicialização
 # ---------------------------------------------------------------------------
+
+
+def clock():
+    """Marca o tempo das jogadas e, com o resultado na tela por RESULT_SECONDS, encerra o processo."""
+    while True:
+        time.sleep(0.5)
+        with lock:
+            check_clock()
+            done = (game["finished_at"] is not None
+                    and time.monotonic() >= game["finished_at"] + config["result_seconds"])
+        if done:
+            print("fim da partida, saindo", flush=True)
+            os._exit(0)  # um processo, uma partida: sai mesmo com requests no meio
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Jogo da velha para 2 jogadores")
-    parser.add_argument("--x-code", default=secrets.token_hex(3), help="código do jogador X")
-    parser.add_argument("--o-code", default=secrets.token_hex(3), help="código do jogador O")
-    parser.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 para aceitar outras máquinas")
-    parser.add_argument("--port", type=int, default=5000)
-    args = parser.parse_args()
+    env = os.environ
+    try:
+        setup(
+            env.get("PLAYER_X", ""),
+            env.get("PLAYER_O", ""),
+            name_x=env.get("PLAYER_X_NAME", "X"),
+            name_o=env.get("PLAYER_O_NAME", "O"),
+            move_timeout=int(env.get("MOVE_TIMEOUT", "30")),
+            result_seconds=int(env.get("RESULT_SECONDS", "30")),
+            termination_log=env.get("TERMINATION_LOG", "/dev/termination-log"),
+        )
+    except ValueError as e:
+        sys.exit(str(e))
 
-    if args.x_code == args.o_code:
-        parser.error("os códigos de X e O precisam ser diferentes")
+    port = int(env.get("PORT", "8080"))
+    names = config["names"]
+    print(f"partida {env.get('MATCH_ID', '-')}: X={names['X']} O={names['O']}, "
+          f"{config['move_timeout']} s por jogada, porta {port}", flush=True)
 
-    codes[args.x_code] = 1
-    codes[args.o_code] = 2
+    threading.Thread(target=clock, daemon=True).start()
 
-    base = f"http://{args.host}:{args.port}"
-    print(f"Jogador X: {base}/?code={args.x_code}")
-    print(f"Jogador O: {base}/?code={args.o_code}")
-
-    app.run(host=args.host, port=args.port)
+    # waitress, um processo só: quando o relógio encerra a partida, o processo inteiro sai (com o
+    # gunicorn, a saída de um worker só faria o master subir outro)
+    from waitress import serve
+    serve(app, host="0.0.0.0", port=port, threads=8)
 
 
 if __name__ == "__main__":

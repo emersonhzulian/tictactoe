@@ -1,61 +1,58 @@
-# Requests do jogo da velha.
+# Requests do jogo da velha: uma partida.
 # Use com a extensão REST Client do VS Code (humao.rest-client) ou o HTTP Client do JetBrains:
 # clique em "Send Request" acima de cada request.
 #
-# Antes, suba o servidor com os mesmos códigos daqui:
-#   python app.py --x-code gato --o-code rato
+# Antes, suba o servidor com os mesmos jogadores daqui:
+#   PLAYER_X=alice-id PLAYER_O=bob-id TERMINATION_LOG=/tmp/resultado python app.py
+# O header x-player-id é o que o Envoy poria no cluster.
 
-@base = http://127.0.0.1:5000
-@x = gato
-@o = rato
+@base = http://127.0.0.1:8080
+@x = alice-id
+@o = bob-id
 
-### Estado do jogo
+### Estado da partida, visto por X
 GET {{base}}/state
+x-player-id: {{x}}
 
 ### X joga no centro
 POST {{base}}/move
+x-player-id: {{x}}
 Content-Type: application/json
 
 {
-  "code": "{{x}}",
   "row": 1,
   "col": 1
 }
 
 ### O joga no canto de cima à esquerda
 POST {{base}}/move
+x-player-id: {{o}}
 Content-Type: application/json
 
 {
-  "code": "{{o}}",
   "row": 0,
   "col": 0
 }
 
-### Erro: código inválido (403)
+### Erro: quem não é jogador (403)
 POST {{base}}/move
+x-player-id: carol-id
 Content-Type: application/json
 
 {
-  "code": "nao-existe",
   "row": 2,
   "col": 2
 }
 
 ### Erro: row/col fora do tabuleiro (400)
 POST {{base}}/move
+x-player-id: {{x}}
 Content-Type: application/json
 
 {
-  "code": "{{x}}",
   "row": 3,
   "col": 0
 }
 
-### Nova partida
-POST {{base}}/reset
-Content-Type: application/json
-
-{
-  "code": "{{x}}"
-}
+### Readiness (sem header)
+GET {{base}}/healthz

@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 *.http
+test_*.py
 README.md
 Dockerfile
 .dockerignore
