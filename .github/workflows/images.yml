@@ -3,8 +3,7 @@
 # Renovate can propose it as an update to the manifests that run it) and sha-<commit> (which source it
 # came from). Images published from this public repository are public too: the cluster pulls them without
 # credentials.
-# A new component (matchmaker/) is one more line in each list below: paths, the filters and
-# "all".
+# A new component is one more line in each list below: paths, the filters and "all".
 name: images
 
 on:
@@ -14,12 +13,14 @@ on:
     paths:
       - "game/**"
       - "controller/**"
+      - "matchmaker/**"
       - ".github/workflows/images.yml"
   # Pull requests run the same tests and build, and publish nothing.
   pull_request:
     paths:
       - "game/**"
       - "controller/**"
+      - "matchmaker/**"
       - ".github/workflows/images.yml"
   workflow_dispatch:
     inputs:
@@ -45,6 +46,8 @@ jobs:
               - "game/**"
             controller:
               - "controller/**"
+            matchmaker:
+              - "matchmaker/**"
             workflow:
               - ".github/workflows/images.yml"
       - id: pick
@@ -52,7 +55,7 @@ jobs:
           CHANGED: ${{ steps.filter.outputs.changes }}
           REQUESTED: ${{ inputs.component }}
         run: |
-          all='["game","controller"]'
+          all='["game","controller","matchmaker"]'
           if [ -n "$REQUESTED" ]; then echo "components=[\"$REQUESTED\"]" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || echo "$CHANGED" | grep -q workflow; then echo "components=$all" >> "$GITHUB_OUTPUT"
           else echo "components=$(echo "$CHANGED" | jq -c '[.[] | select(. != "workflow")]')" >> "$GITHUB_OUTPUT"; fi
@@ -71,7 +74,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       # The component's unit tests (test_*.py, standard library unittest), if it has any: a failing test
-      # publishes nothing. requirements.txt is optional (the controller has none).
+      # publishes nothing. requirements.txt is optional (the controller has none). The matchmaker's tests
+      # use a real Redis (the same version the homelab runs).
+      - if: matrix.component == 'matchmaker'
+        run: docker run -d --rm -p 6379:6379 redis:8.10.3
       - if: hashFiles(format('{0}/test_*.py', matrix.component)) != ''
         uses: actions/setup-python@v7.1.0
         with:
