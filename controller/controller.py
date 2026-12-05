@@ -28,7 +28,9 @@ Como rodar fora do cluster:
 
 import json
 import os
+import signal
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -97,8 +99,15 @@ ROUTES = f"/apis/gateway.networking.k8s.io/v1/namespaces/{NAMESPACE}/httproutes"
 POLICIES = f"/apis/gateway.envoyproxy.io/v1alpha1/namespaces/{NAMESPACE}/securitypolicies"
 
 
+# Três threads escrevem no log: sem a trava, duas linhas podem sair grudadas (o print escreve o texto e o
+# "\n" separados). RLock porque o SIGTERM (stop, lá embaixo) também escreve, e pode chegar com a mesma
+# thread no meio de um log.
+log_lock = threading.RLock()
+
+
 def log(msg):
-    print(f"{time.strftime('%H:%M:%S')} [{threading.current_thread().name}] {msg}", flush=True)
+    with log_lock:
+        print(f"{time.strftime('%H:%M:%S')} [{threading.current_thread().name}] {msg}", flush=True)
 
 
 def request(method, path, body=None, content_type="application/json"):
@@ -518,9 +527,18 @@ def build_policy(match):
 # 6. Juntando tudo
 # ===========================================================================
 
+def stop(signum, frame):
+    log("SIGTERM: saindo")
+    sys.exit(0)
+
+
 def main():
     if not GAME_TAG:
         raise SystemExit("falta GAME_TAG (a versão da imagem do jogo)")
+    # No container o Python é o PID 1, e o kernel não aplica a ação padrão de um sinal ao PID 1: sem
+    # isto o SIGTERM do Kubernetes é ignorado e o pod só morre no SIGKILL, 30 s depois. Sair no meio de
+    # um reconcile não estraga nada: o próximo controller faz tudo de novo a partir do que está na API.
+    signal.signal(signal.SIGTERM, stop)
     log(f"API {API}, namespace {NAMESPACE}, jogo {GAME_IMAGE}:{GAME_TAG}")
 
     threading.Thread(name="watch-matches", daemon=True, target=watch,

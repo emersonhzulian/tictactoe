@@ -8,7 +8,7 @@ header com PLAYER_X / PLAYER_O e recusa qualquer outro valor.
 A partida acaba quando alguém ganha, dá empate ou o jogador da vez estoura o tempo (MOVE_TIMEOUT
 segundos por jogada; o relógio da primeira começa quando o processo sobe). O resultado fica na tela por
 RESULT_SECONDS, vai para a termination message do pod (X, O, draw ou timeout: ninguém jogou) e o
-processo sai com 0.
+processo sai com 0. Um SIGTERM (o Match foi apagado, o Job passou do prazo) encerra na hora, com 143.
 
 Variáveis de ambiente:
     PLAYER_X, PLAYER_O            `sub` de cada jogador (obrigatórias e diferentes)
@@ -20,6 +20,7 @@ Variáveis de ambiente:
 """
 
 import os
+import signal
 import sys
 import threading
 import time
@@ -248,6 +249,14 @@ def main():
     print(f"partida {env.get('MATCH_ID', '-')}: X={names['X']} O={names['O']}, "
           f"{config['move_timeout']} s por jogada, porta {port}", flush=True)
 
+    # No container o Python é o PID 1, e o kernel não aplica a ação padrão de um sinal ao PID 1: sem
+    # isto o SIGTERM do Kubernetes é ignorado e o pod fica até o SIGKILL, 30 s depois, contando na quota.
+    # 143 = 128 + 15, o código de quem morreu pelo SIGTERM. Sem resultado: o controller já sabe por quê.
+    def stop(signum, frame):
+        print("SIGTERM, saindo", flush=True)
+        os._exit(143)
+
+    signal.signal(signal.SIGTERM, stop)
     threading.Thread(target=clock, daemon=True).start()
 
     # waitress, um processo só: quando o relógio encerra a partida, o processo inteiro sai (com o
