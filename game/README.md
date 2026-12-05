@@ -13,6 +13,10 @@ segundos por jogada; o relógio da primeira começa quando o processo sobe). Aí
 por `RESULT_SECONDS`, vai para a termination message do pod e o processo sai com 0. O resultado é uma
 palavra: `X`, `O`, `draw` ou `timeout` (ninguém jogou).
 
+Um SIGTERM (o `Match` foi apagado, o Job passou do prazo) encerra na hora, com 143 e sem resultado. No
+container o Python é o PID 1, e o kernel não aplica a ação padrão de um sinal ao PID 1: sem o handler o
+pod esperaria o SIGKILL, 30 s depois.
+
 ## Variáveis de ambiente
 
 | Variável | O que é | Padrão |
@@ -76,4 +80,5 @@ lobby (que renova a sessão) e tenta de novo. Quando a partida some, a página v
 python -m unittest -v
 ```
 
-As regras, quem é quem pelo header, as jogadas e o relógio. O CI roda antes de publicar a imagem.
+As regras, quem é quem pelo header, as jogadas, o relógio e, com o processo de verdade, o SIGTERM. O CI
+roda antes de publicar a imagem.

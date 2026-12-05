@@ -4,6 +4,10 @@
 """
 
 import copy
+import os
+import signal
+import subprocess
+import sys
 import unittest
 import urllib.parse
 from unittest import mock
@@ -261,6 +265,26 @@ class Queue(unittest.TestCase):
         q.add("now")
         self.assertEqual(q.get(), "now")
         self.assertEqual(q.get(), "later")
+
+
+class Process(unittest.TestCase):
+    def test_sigterm_exits_at_once(self):
+        # O processo de verdade, com uma API que não existe (os watchers ficam tentando de novo) e o
+        # worker parado na fila vazia: sai com 0 no SIGTERM. Fora de um container ele não é o PID 1 e sem
+        # o handler morreria com -15: o 0 só vem do handler.
+        env = dict(os.environ, GAME_TAG="test", KUBE_API="http://127.0.0.1:9", NAMESPACE="test")
+        controller_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "controller.py")
+        proc = subprocess.Popen([sys.executable, controller_py], env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        try:
+            self.assertIn("API http://127.0.0.1:9", proc.stdout.readline())
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn("SIGTERM: saindo", out)
+        finally:
+            proc.kill()
+            proc.wait()
 
 
 if __name__ == "__main__":

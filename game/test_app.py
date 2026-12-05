@@ -1,11 +1,17 @@
-"""Testes do jogo: as regras, quem é quem pelo header x-player-id, as jogadas e o relógio.
+"""Testes do jogo: as regras, quem é quem pelo header x-player-id, as jogadas, o relógio e o SIGTERM.
 
     python -m unittest -v
 """
 
 import os
+import signal
+import socket
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
+import urllib.request
 
 import app as game_app
 from app import check_clock, create_board, evaluate, game
@@ -110,6 +116,35 @@ class Match(unittest.TestCase):
         check_clock(now=game["deadline"])
         self.assertEqual((game["result"], game["by_timeout"]), ("X", True))
         self.assertEqual(self.termination_message(), "X")
+
+
+class Process(unittest.TestCase):
+    def test_sigterm_exits_at_once(self):
+        # O processo de verdade: sobe, responde /healthz e sai com 143 no SIGTERM. Fora de um container
+        # ele não é o PID 1 e sem o handler morreria com -15: o 143 só vem do handler.
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, PLAYER_X=ALICE, PLAYER_O=BOB, PORT=str(port),
+                       TERMINATION_LOG=os.path.join(tmp, "termination-log"))
+            app_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")
+            proc = subprocess.Popen([sys.executable, app_py], env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+            try:
+                for _ in range(100):
+                    try:
+                        urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1)
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                else:
+                    self.fail("o jogo não subiu")
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=5), 143)
+            finally:
+                proc.kill()
+                proc.wait()
 
 
 if __name__ == "__main__":

@@ -50,6 +50,9 @@ E acompanha a partida no status do `Match`:
   Envoy Gateway aceita a rota sem evento que a gente assista), 30 s depois do fim para apagar.
 - **Erros:** a chave volta para a fila em 2, 4, 8... até 60 s.
 - Uma réplica só (`strategy: Recreate`): não tem eleição de líder.
+- **SIGTERM:** sai na hora, com 0. No container o Python é o PID 1, e o kernel não aplica a ação padrão
+  de um sinal ao PID 1: sem o handler o pod esperaria o SIGKILL, 30 s depois. Sair no meio de um
+  reconcile não estraga nada: o próximo controller recomeça do que está na API.
 
 ## Variáveis de ambiente
 
@@ -86,5 +89,5 @@ python -m unittest -v
 ```
 
 Sem cluster: uma API de mentira em memória faz o papel do Kubernetes. Os filhos que ele monta, cada
-passo do status (criando, pronto, resultado, falhas, prazo) e a fila. O CI roda antes de publicar a
-imagem.
+passo do status (criando, pronto, resultado, falhas, prazo) e a fila. E o processo de verdade, para o
+SIGTERM. O CI roda antes de publicar a imagem.
