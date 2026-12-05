@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jogo da velha</title>
+  <style>
+    body { font-family: sans-serif; text-align: center; margin-top: 40px; }
+    button { font-size: 20px; padding: 10px 28px; margin: 6px; cursor: pointer; }
+    #status { font-size: 20px; margin: 20px; min-height: 24px; }
+    #message { color: #c00; min-height: 20px; }
+  </style>
+</head>
+<body>
+  <h1>Jogo da velha</h1>
+  <p>Olá, {{ name }} &middot; <a href="/logout">sair</a></p>
+  <div id="status"></div>
+  <button id="play">Jogar</button>
+  <button id="cancel" hidden>Cancelar</button>
+  <p id="message"></p>
+
+  <script>
+    // O lobby pergunta o status a cada 1 s enquanto espera. O servidor responde:
+    //   idle      parado (pode trazer um aviso em "message")
+    //   waiting   na fila, procurando um adversário
+    //   starting  achou: o controller está subindo a partida
+    //   ready     a partida está em "url"
+    const TEXT = {
+      idle: "",
+      waiting: "Procurando um adversário...",
+      starting: "Adversário encontrado! Preparando a partida...",
+      ready: "Abrindo a partida...",
+    };
+    let timer = null;
+    let failures = 0;
+
+    function show(st) {
+      document.getElementById("status").textContent = TEXT[st.state] || "";
+      document.getElementById("message").textContent = st.message || st.error || "";
+      document.getElementById("play").hidden = st.state !== "idle";
+      document.getElementById("cancel").hidden = st.state !== "waiting";
+    }
+
+    async function call(method, path) {
+      const res = await fetch(path, {method});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "erro " + res.status);
+      return data;
+    }
+
+    // Trata a resposta: segue perguntando, para, ou vai para a partida
+    function handle(st) {
+      show(st);
+      if (st.state === "ready") {
+        stop();
+        enter(st.url);
+      } else if (st.state === "idle") {
+        stop();
+      } else if (!timer) {
+        timer = setInterval(poll, 1000);
+      }
+    }
+
+    function stop() {
+      clearInterval(timer);
+      timer = null;
+    }
+
+    async function poll() {
+      try {
+        handle(await call("GET", "/api/queue/status"));
+        failures = 0;
+      } catch (e) {
+        // A sessão acabou (o Envoy manda para o login, e o fetch não segue para outro site) ou o
+        // lobby caiu: depois de 3 tentativas, recarrega a página.
+        if (++failures >= 3) window.location.reload();
+      }
+    }
+
+    // "Ready" quer dizer que o Envoy Gateway aceitou a rota, não que o Envoy já a tem: por um instante
+    // a partida ainda responde 404 (cai aqui no lobby) ou 403. Só vai quando /healthz dela der 200.
+    async function enter(url) {
+      for (let i = 0; i < 40; i++) {
+        const res = await fetch(url + "healthz").catch(() => null);
+        if (res && res.ok) {
+          window.location.href = url;
+          return;
+        }
+        await new Promise(r => setTimeout(r, 500));
+      }
+      show({state: "idle", message: "A partida não abriu. Tente de novo."});
+    }
+
+    document.getElementById("play").onclick = async () => {
+      try {
+        handle(await call("POST", "/api/queue"));
+      } catch (e) {
+        show({state: "idle", message: e.message});
+      }
+    };
+    document.getElementById("cancel").onclick = async () => {
+      try {
+        handle(await call("DELETE", "/api/queue"));
+      } catch (e) {
+        show({state: "idle", message: e.message});
+      }
+    };
+
+    // Ao abrir (ou recarregar) a página: talvez já esteja na fila ou numa partida
+    poll();
+  </script>
+</body>
+</html>

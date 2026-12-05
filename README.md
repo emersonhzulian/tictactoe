@@ -6,8 +6,8 @@ lets only a match's two players into it. It runs in my homelab, at https://ticta
 deployed by a public, read-only Argo CD (https://argocd.emersonzulian.dev) where matches show up as
 they start and disappear when they end.
 
-Work in progress: the game and the controller are here; the lobby (matchmaker) comes next. Until then a
-`Match` is created by hand.
+Work in progress: the game, the controller and the lobby (matchmaker) are here. Next: the security
+checks, automated, and the polish.
 
 ## Layout
 
@@ -15,7 +15,7 @@ Work in progress: the game and the controller are here; the lobby (matchmaker) c
 |---|---|---|
 | `game/` | One match: the board, the rules, the moves; who plays comes from the gateway's `x-player-id`, the result goes to the pod's termination message and the process exits (Python, Flask, waitress) | done |
 | `controller/` | Turns a `Match` into a running match: the game's Job, a Service, a route and an access rule; follows it in the `Match`'s status and deletes it when it is over (Python, standard library only) | done |
-| `matchmaker/` | The lobby and the queue (Python, Flask, Redis) | to do |
+| `matchmaker/` | The lobby: Play, the queue, pairs two players and creates their `Match`, then sends both to it (Python, Flask, waitress, Redis) | done |
 | `crd/` | The `Match` API: two players, a time per move, a longest duration; the status says where to play and who won | done |
 
 ## Images

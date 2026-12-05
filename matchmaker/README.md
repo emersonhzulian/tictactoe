@@ -1,0 +1,94 @@
+# Matchmaker: o lobby
+
+O site em `/`: o botão Jogar, a fila e o caminho até a partida. Flask, waitress e o Redis para a fila.
+Quando junta dois jogadores, cria um `Match` ([../crd/match.yaml](../crd/match.yaml)) na API do
+Kubernetes, com um request HTTP comum, como o [controller](../controller/): sem cliente do Kubernetes. O
+controller transforma o `Match` numa partida e escreve no status quando dá para jogar.
+
+Não tem login próprio: o login é do Envoy, na frente do lobby (OIDC com o Authentik). O Envoy põe no
+header `x-player-id` o `sub` de quem chama e em `x-player-name` o nome de usuário, sobrescrevendo o que
+o browser mandou. Sem eles: 401.
+
+## Como funciona
+
+```
+Jogar ──► fila (Redis) ──► dois jogadores ──► POST Match ──► controller ──► status Ready + url
+                                                                                   │
+browser ◄── "ready" + url ◄── GET status (a cada 1 s) ◄── GET Match ◄──────────────┘
+```
+
+- **Fila:** `tictactoe:queue`, um sorted set de `sub` pela hora em que entraram. O estado de cada
+  jogador fica em `tictactoe:player:<sub>`:
+
+  | Valor | Quando |
+  |---|---|
+  | `waiting` | na fila. TTL 15 s, renovado a cada consulta de status: quem fecha a aba sai sozinho |
+  | `match:<uuid>` | numa partida (TTL 15 min) |
+  | `full` / `failed` | a partida não foi criada (a quota do namespace cheia, ou outro erro): um aviso por 10 s |
+
+- **Par:** cada consulta de status de quem espera tenta formar um par. Um script Lua pega os dois mais
+  antigos que ainda esperam e marca os dois `match:<uuid>`, de uma vez: o Redis roda o script inteiro
+  sem nada no meio, então duas consultas ao mesmo tempo (ou duas réplicas) nunca formam dois pares com o
+  mesmo jogador. Entrar, renovar e sair da fila também são scripts, pelo mesmo motivo. O mais antigo
+  joga de X e começa.
+- **Match:** quem formou o par cria o `Match`, com o Deployment `matchmaker` como dono (o Argo CD mostra
+  cada partida debaixo dele). Se a API recusa, os dois voltam para o lobby com o aviso.
+- **Status:** para `match:<uuid>`, lê o `Match`: `Pending` é `starting`, `Ready` é `ready` com a `url`,
+  `Finished` / `Failed` e um `Match` que já sumiu voltam a `idle`. Um `Match` que ainda não existe nos
+  primeiros 15 s depois do par está sendo criado: `starting`.
+- **Ir para a partida:** `Ready` quer dizer que o Envoy Gateway aceitou a rota, não que o Envoy já a
+  tem: por um instante a partida ainda responde 404 ou 403. A página só vai quando `<url>healthz` dá
+  200.
+- **Fim:** a rota da partida some com ela, e `/match/<uuid>/...` cai aqui: 404 "Partida encerrada". O
+  tabuleiro, sem resposta, volta para o lobby.
+
+## API
+
+| Método | Caminho | O que faz |
+|---|---|---|
+| GET | `/` | o lobby |
+| POST | `/api/queue` | entra na fila (ou devolve a partida em que já está) |
+| DELETE | `/api/queue` | sai da fila (uma partida já criada não se cancela) |
+| GET | `/api/queue/status` | `idle`, `waiting`, `starting` ou `ready` + `url`; `idle` pode trazer um aviso em `message` |
+| GET | `/api/me` | quem está logado; passando pelo login do lobby, renova a sessão (o tabuleiro chama quando leva 401) |
+| GET | `/match/*` | 404 "Partida encerrada" |
+| GET | `/healthz` | `ok` |
+
+## Variáveis de ambiente
+
+| Variável | O que é | Padrão |
+|---|---|---|
+| `REDIS_URL` | o Redis | `redis://redis:6379/0` |
+| `DEPLOYMENT` | o Deployment deste matchmaker, dono dos Matches | `matchmaker` |
+| `NAMESPACE` | onde ficam os Matches | o da ServiceAccount (fora do cluster, `tictactoe`) |
+| `KUBE_API` | a API, fora do cluster | `http://127.0.0.1:8001` |
+| `PORT` | porta HTTP | `8080` |
+
+## Permissões
+
+`matches` get/create e `deployments` get (só o `matchmaker`, para o uid do dono). No homelab elas vêm do
+admin, junto com a saída de rede até a API (homelab-devops, `kubernetes/docs/tictactoe-plan.md`).
+
+## Rodar fora do cluster
+
+```sh
+docker run -d --rm -p 6379:6379 redis:8.10.3
+kubectl proxy --port=8001   # num terminal: cuida da autenticação
+pip install -r requirements.txt
+REDIS_URL=redis://localhost:6379/0 python app.py
+```
+
+Sem o Envoy na frente, os headers vão à mão (`x-player-id`, `x-player-name`), com o curl ou uma extensão
+de browser.
+
+## Testes
+
+```sh
+docker run -d --rm -p 6379:6379 redis:8.10.3
+python -m unittest -v
+```
+
+Com um Redis de verdade (os scripts Lua são o que mais importa testar; o banco 15 é apagado a cada
+teste, `TEST_REDIS_URL` muda o endereço) e uma API do Kubernetes de mentira, em memória: quem chama, a
+fila, o par, o Match criado, cada estado do lobby, a quota cheia, o Redis fora do ar e o SIGTERM. O CI
+roda antes de publicar a imagem.
