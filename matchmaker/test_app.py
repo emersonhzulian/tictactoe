@@ -62,7 +62,9 @@ class Lobby(unittest.TestCase):
         self.db = redis.Redis.from_url(REDIS, decode_responses=True)
         self.db.flushdb()
         self.api = FakeApi()
-        for target, value in (("db", self.db), ("api", self.api), ("log", lambda msg: None)):
+        self.decided = False  # o jogo ainda não tem resultado
+        for target, value in (("db", self.db), ("api", self.api), ("log", lambda msg: None),
+                              ("decided", lambda match_id, sub: self.decided)):
             patcher = mock.patch.object(mm, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -146,6 +148,26 @@ class Lobby(unittest.TestCase):
         self.assertIsNone(self.db.get(mm.PLAYER + ALICE))
         self.assertEqual(self.join(ALICE, "alice"), {"state": "waiting"})  # e joga de novo
 
+    def test_decided_back_to_idle(self):
+        # O jogo já tem resultado e ainda mostra o placar (o Match segue Ready): quem volta ao lobby
+        # não é mandado de novo para o tabuleiro
+        self.join(ALICE, "alice")
+        self.join(BOB, "bob")
+        self.set_status(phase="Ready", url="/match/u/")
+        self.decided = True
+        self.assertEqual(self.status(ALICE), {"state": "idle"})
+        self.assertEqual(self.join(ALICE, "alice"), {"state": "waiting"})
+
+    def test_play_after_a_match_queues_at_once(self):
+        # A partida acabou e o jogador nunca voltou ao lobby: o primeiro Jogar já entra na fila
+        self.join(ALICE, "alice")
+        self.join(BOB, "bob")
+        self.set_status(phase="Finished", result="X")
+        self.assertEqual(self.join(BOB, "bob"), {"state": "waiting"})
+        # E com o Match já apagado pelo controller
+        self.db.set(mm.PLAYER + ALICE, "match:gone", ex=mm.MATCH_TTL - mm.CREATING - 1)
+        self.assertEqual(self.join(ALICE, "alice"), {"state": "starting"})  # e forma par com bob
+
     def test_failed_says_why(self):
         self.join(ALICE, "alice")
         self.join(BOB, "bob")
@@ -203,6 +225,48 @@ class Lobby(unittest.TestCase):
         with mock.patch.object(mm, "db", redis.Redis(port=9, socket_connect_timeout=1)):
             res = self.client.get("/api/queue/status", headers=headers(ALICE, "alice"))
         self.assertEqual(res.status_code, 503)
+
+
+class Decided(unittest.TestCase):
+    """decided() de verdade, contra um jogo de mentira num servidor HTTP local."""
+
+    def serve(self, code, body):
+        import http.server
+        import threading
+
+        seen = {}
+
+        class Game(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen["path"], seen["player"] = self.path, self.headers.get("x-player-id")
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Game)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/{{uuid}}"
+        patcher = mock.patch.object(mm, "GAME_URL", url)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return seen
+
+    def test_result_means_decided(self):
+        seen = self.serve(200, '{"result": "X"}')
+        self.assertTrue(mm.decided("u", ALICE))
+        self.assertEqual(seen, {"path": "/u/state", "player": ALICE})
+
+    def test_no_result_yet(self):
+        self.serve(200, '{"result": null}')
+        self.assertFalse(mm.decided("u", ALICE))
+
+    def test_unreachable_is_not_decided(self):
+        with mock.patch.object(mm, "GAME_URL", "http://127.0.0.1:9/{uuid}"):
+            self.assertFalse(mm.decided("u", ALICE))
 
 
 class Process(unittest.TestCase):
