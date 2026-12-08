@@ -6,8 +6,8 @@ lets only a match's two players into it. It runs in my homelab, at https://ticta
 deployed by a public, read-only Argo CD (https://argocd.emersonzulian.dev) where matches show up as
 they start and disappear when they end.
 
-Work in progress: the game, the controller and the lobby (matchmaker) are here. Next: the security
-checks, automated, and the polish.
+Work in progress: the game, the controller, the lobby (matchmaker) and the security matrix are here.
+Next: the polish.
 
 ## Layout
 
@@ -17,6 +17,7 @@ checks, automated, and the polish.
 | `controller/` | Turns a `Match` into a running match: the game's Job, a Service, a route and an access rule; follows it in the `Match`'s status and deletes it when it is over (Python, standard library only) | done |
 | `matchmaker/` | The lobby: Play, the queue, pairs two players and creates their `Match`, then sends both to it (Python, Flask, waitress, Redis) | done |
 | `crd/` | The `Match` API: two players, a time per move, a longest duration; the status says where to play and who won | done |
+| `security/` | The security matrix, automated: every way in (no session, another player, a forged header, a tampered or expired token, another namespace, a policy that opens the door, a full quota) against the live site (bash, curl, jq) | done |
 
 ## Images
 
