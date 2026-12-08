@@ -4,7 +4,7 @@ Usam um Redis de verdade (os scripts Lua são o que mais importa testar) e uma A
 mentira, em memória. O Redis: TEST_REDIS_URL, padrão redis://localhost:6379/15 (o banco 15 é apagado a
 cada teste).
 
-    docker run -d --rm -p 6379:6379 redis:8.10.3
+    docker run -d --rm -p 6379:6379 redis:8.12.1
     python -m unittest -v
 """
 
@@ -158,6 +158,21 @@ class Lobby(unittest.TestCase):
         self.assertEqual(self.status(ALICE), {"state": "idle"})
         self.assertEqual(self.join(ALICE, "alice"), {"state": "waiting"})
 
+    def test_game_gone_but_match_still_ready(self):
+        # O jogo saiu (30 s depois do resultado) e o controller ainda não marcou Finished: quem volta
+        # ao lobby nessa hora não é mandado para a partida morta. "starting" até o Match mudar.
+        self.join(ALICE, "alice")
+        self.join(BOB, "bob")
+        self.set_status(phase="Ready", url="/match/u/")
+        self.decided = None  # o jogo não responde
+        self.assertEqual(self.status(ALICE), {"state": "starting"})
+        self.assertTrue(self.db.get(mm.PLAYER + ALICE).startswith("match:"))
+        self.set_status(phase="Finished", result="X")
+        self.assertEqual(self.status(ALICE), {"state": "idle"})
+        # E quem clica Jogar nessa hora entra na fila no mesmo clique
+        self.set_status(phase="Ready", url="/match/u/")
+        self.assertEqual(self.join(BOB, "bob"), {"state": "waiting"})
+
     def test_play_after_a_match_queues_at_once(self):
         # A partida acabou e o jogador nunca voltou ao lobby: o primeiro Jogar já entra na fila
         self.join(ALICE, "alice")
@@ -264,9 +279,9 @@ class Decided(unittest.TestCase):
         self.serve(200, '{"result": null}')
         self.assertFalse(mm.decided("u", ALICE))
 
-    def test_unreachable_is_not_decided(self):
+    def test_unreachable_is_unknown(self):
         with mock.patch.object(mm, "GAME_URL", "http://127.0.0.1:9/{uuid}"):
-            self.assertFalse(mm.decided("u", ALICE))
+            self.assertIsNone(mm.decided("u", ALICE))
 
 
 class Process(unittest.TestCase):
