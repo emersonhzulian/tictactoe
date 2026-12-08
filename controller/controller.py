@@ -437,8 +437,17 @@ def build_job(match):
                         "image": f"{GAME_IMAGE}:{GAME_TAG}",
                         "env": [{"name": k, "value": v} for k, v in env.items()],
                         "ports": [{"name": "http", "containerPort": 8080}],
-                        "readinessProbe": {"httpGet": {"path": "/healthz", "port": "http"},
-                                           "periodSeconds": 1},
+                        # Pronto quando o servidor escuta (~0,5 s). Uma sonda de início, não de
+                        # prontidão: cada sonda que falha vira um evento Warning no pod, e uma de
+                        # prontidão falhava até três vezes por partida, sem significar nada: no
+                        # instante zero, antes do servidor escutar, e no fim, quando o processo
+                        # sai e o kubelet ainda não viu. A de início espera 1 s para a primeira e
+                        # para de sondar quando dá certo. Sem sonda de prontidão, o pod fica pronto
+                        # assim que ela passa. Um jogo que nunca escuta morre em 60 s, o mesmo
+                        # prazo do Pending.
+                        "startupProbe": {"httpGet": {"path": "/healthz", "port": "http"},
+                                         "initialDelaySeconds": 1, "periodSeconds": 1,
+                                         "failureThreshold": 60},
                         "resources": {"requests": {"cpu": "10m", "memory": "48Mi"},
                                       "limits": {"memory": "96Mi"}},
                         "securityContext": {
