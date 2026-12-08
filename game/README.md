@@ -60,7 +60,7 @@ Todas pedem `x-player-id` de um dos jogadores, menos `/healthz`.
 | GET | `/` | | o tabuleiro |
 | GET | `/state` | | estado da partida (JSON) |
 | POST | `/move` | `{"row": 0, "col": 2}` | faz uma jogada |
-| GET | `/healthz` | | readiness |
+| GET | `/healthz` | | a sonda de início do pod (o controller), e a página do lobby antes de entrar |
 
 ```sh
 curl -X POST localhost:8080/move -H 'x-player-id: alice-id' -H 'Content-Type: application/json' \

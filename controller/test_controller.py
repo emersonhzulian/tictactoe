@@ -113,7 +113,9 @@ class Children(unittest.TestCase):
         env = {e["name"]: e["value"] for e in container["env"]}
         self.assertEqual(env, {"MATCH_ID": UUID, "PLAYER_X": ALICE, "PLAYER_O": BOB,
                                "PLAYER_X_NAME": "alice", "PLAYER_O_NAME": "bob", "MOVE_TIMEOUT": "30"})
-        self.assertEqual(container["readinessProbe"]["httpGet"]["path"], "/healthz")
+        self.assertEqual(container["startupProbe"]["httpGet"]["path"], "/healthz")
+        self.assertEqual(container["startupProbe"]["initialDelaySeconds"], 1)  # não sonda no instante 0
+        self.assertNotIn("readinessProbe", container)  # nem no fim, quando o processo sai
         self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
 
     def test_service(self):
