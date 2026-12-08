@@ -20,6 +20,8 @@ Chaves no Redis:
 
 Variáveis de ambiente:
     REDIS_URL     o Redis (padrão redis://redis:6379/0)
+    GAME_URL      o jogo de uma partida, por dentro do namespace ({uuid} vira o da partida; padrão
+                  http://match-{uuid}:8080, o Service que o controller cria)
     DEPLOYMENT    o Deployment deste matchmaker, dono dos Matches (padrão matchmaker)
     NAMESPACE     onde ficam os Matches (no cluster, o da ServiceAccount; fora, tictactoe)
     KUBE_API      a API, fora do cluster (padrão http://127.0.0.1:8001, o `kubectl proxy`)
@@ -43,6 +45,7 @@ import redis
 from flask import Flask, jsonify, render_template, request
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
+GAME_URL = os.environ.get("GAME_URL", "http://match-{uuid}:8080")
 DEPLOYMENT = os.environ.get("DEPLOYMENT", "matchmaker")
 PORT = int(os.environ.get("PORT", "8080"))
 
@@ -243,6 +246,18 @@ def try_pair():
     db.set(PLAYER + o, notice, ex=NOTICE_TTL)
 
 
+def decided(match_id, sub):
+    """O jogo já tem resultado? Ele ainda fica 30 s no ar mostrando o placar, e o Match só vira
+    Finished quando o pod sai: até lá o lobby pergunta ao próprio jogo (o /state, como o jogador)."""
+    req = urllib.request.Request(GAME_URL.format(uuid=match_id) + "/state",
+                                 headers={"x-player-id": sub})
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            return json.load(resp).get("result") is not None
+    except (OSError, ValueError):
+        return False  # não deu para perguntar: segue a fase do Match
+
+
 def status(sub):
     """O que o lobby mostra: idle, waiting, starting ou ready (+ url); idle pode trazer um aviso."""
     state = db.eval(RENEW, 1, PLAYER + sub, WAITING_TTL)
@@ -270,9 +285,10 @@ def status(sub):
     phase = st.get("phase", "Pending")
     if phase == "Pending":
         return {"state": "starting"}
-    if phase == "Ready":
+    if phase == "Ready" and not decided(match_id, sub):
         return {"state": "ready", "url": st["url"]}
-    # Finished ou Failed: para o lobby, acabou
+    # Já tem resultado, Finished ou Failed: para o lobby, acabou (quem volta ao lobby não é mandado de
+    # novo para o tabuleiro)
     db.delete(PLAYER + sub)
     if phase == "Failed":
         return {"state": "idle", "message": f"A partida falhou: {st.get('message', '')}"}
@@ -356,6 +372,11 @@ def join():
     if who is None:
         return error("sem login", 401)
     sub, name = who
+    # Primeiro acerta o estado: uma partida que já acabou (e que o lobby ainda não viu acabar) é
+    # esquecida aqui, e o jogador entra na fila já neste clique.
+    current = status(sub)
+    if current["state"] in ("starting", "ready"):
+        return jsonify(current)
     db.set(NAME + sub, name, ex=NAME_TTL)
     db.eval(JOIN, 2, PLAYER + sub, QUEUE, sub, time.time(), WAITING_TTL)
     return jsonify(status(sub))
