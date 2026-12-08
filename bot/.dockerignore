@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+test_*.py
+README.md
+Dockerfile
+.dockerignore
+.gitignore
