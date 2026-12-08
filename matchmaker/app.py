@@ -248,18 +248,20 @@ def try_pair():
 
 def decided(match_id, sub):
     """O jogo já tem resultado? Ele ainda fica 30 s no ar mostrando o placar, e o Match só vira
-    Finished quando o pod sai: até lá o lobby pergunta ao próprio jogo (o /state, como o jogador)."""
+    Finished quando o pod sai: até lá o lobby pergunta ao próprio jogo (o /state, como o jogador).
+    True ou False; None quando o jogo não responde."""
     req = urllib.request.Request(GAME_URL.format(uuid=match_id) + "/state",
                                  headers={"x-player-id": sub})
     try:
         with urllib.request.urlopen(req, timeout=2) as resp:
             return json.load(resp).get("result") is not None
     except (OSError, ValueError):
-        return False  # não deu para perguntar: segue a fase do Match
+        return None  # não deu para perguntar (status() decide o que isso quer dizer)
 
 
-def status(sub):
-    """O que o lobby mostra: idle, waiting, starting ou ready (+ url); idle pode trazer um aviso."""
+def status(sub, joining=False):
+    """O que o lobby mostra: idle, waiting, starting ou ready (+ url); idle pode trazer um aviso.
+    joining: quem chama clicou Jogar (o botão só aparece em idle: não está num tabuleiro)."""
     state = db.eval(RENEW, 1, PLAYER + sub, WAITING_TTL)
     if state == "waiting":
         try_pair()  # quem consulta o status também tenta formar um par
@@ -285,10 +287,19 @@ def status(sub):
     phase = st.get("phase", "Pending")
     if phase == "Pending":
         return {"state": "starting"}
-    if phase == "Ready" and not decided(match_id, sub):
-        return {"state": "ready", "url": st["url"]}
-    # Já tem resultado, Finished ou Failed: para o lobby, acabou (quem volta ao lobby não é mandado de
-    # novo para o tabuleiro)
+    if phase == "Ready":
+        over = decided(match_id, sub)
+        if over is False:
+            return {"state": "ready", "url": st["url"]}
+        if over is None and not joining:
+            # O jogo não responde e o Match ainda está Ready: quase sempre o processo acabou de sair
+            # (30 s depois do resultado) e o controller ainda não viu o pod terminar, cerca de 1 s. É
+            # justo quando o tabuleiro, sem resposta, volta ao lobby. "ready" mandaria o jogador para
+            # uma partida morta; "idle" pararia a página, e perderia a partida se fosse só a rede
+            # atrasada logo depois do Ready. "starting": a página pergunta de novo em 1 s.
+            return {"state": "starting"}
+    # Já tem resultado (ou, para quem clicou Jogar, o jogo já não responde), Finished ou Failed: para
+    # o lobby, acabou (quem volta ao lobby não é mandado de novo para o tabuleiro)
     db.delete(PLAYER + sub)
     if phase == "Failed":
         return {"state": "idle", "message": f"A partida falhou: {st.get('message', '')}"}
@@ -374,7 +385,7 @@ def join():
     sub, name = who
     # Primeiro acerta o estado: uma partida que já acabou (e que o lobby ainda não viu acabar) é
     # esquecida aqui, e o jogador entra na fila já neste clique.
-    current = status(sub)
+    current = status(sub, joining=True)
     if current["state"] in ("starting", "ready"):
         return jsonify(current)
     db.set(NAME + sub, name, ex=NAME_TTL)

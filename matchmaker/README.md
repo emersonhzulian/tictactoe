@@ -40,6 +40,10 @@ browser ◄── "ready" + url ◄── GET status (a cada 1 s) ◄── GET 
   o pod sai. Enquanto `Ready`, o lobby pergunta ao próprio jogo (`/state` no Service `match-<uuid>`, por
   dentro do namespace, como o jogador): com resultado, para o lobby a partida acabou. Sem isso, quem
   clica "Voltar ao lobby" logo depois do fim seria mandado de novo para o tabuleiro.
+- **O jogo já saiu:** entre o processo sair e o controller ver o pod terminar (cerca de 1 s) o `Match`
+  ainda está `Ready` e o jogo não responde. É a hora em que o tabuleiro, sem resposta, volta ao lobby: o
+  status diz `starting` (a página pergunta de novo em 1 s) até o `Match` virar `Finished`. Quem clica
+  Jogar nessa hora entra na fila no mesmo clique.
 - **Jogar de novo:** o Jogar primeiro acerta o estado (uma partida que já acabou é esquecida) e entra na
   fila no mesmo clique.
 - **Ir para a partida:** `Ready` quer dizer que o Envoy Gateway aceitou a rota, não que o Envoy já a
